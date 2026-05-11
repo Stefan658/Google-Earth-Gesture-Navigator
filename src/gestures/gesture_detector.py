@@ -8,149 +8,359 @@ from utils.config import (
     POINT_SMOOTHING_WINDOW,
     PINCH_DISTANCE_THRESHOLD,
     PINCH_MOVEMENT_THRESHOLD,
-    PINCH_SMOOTHING_WINDOW
+    PINCH_SMOOTHING_WINDOW,
+    ZOOM_IN_START_PINCH_THRESHOLD,
+    ZOOM_IN_CONTINUOUS_THRESHOLD,
+    FIST_MIN_FOLDED_FINGERS,
+    ZOOM_OUT_HOLD_FRAMES,
+    ZOOM_OUT_REPEAT_INTERVAL,
+    ZOOM_OUT_COOLDOWN_FRAMES,
+    TWO_FINGER_SMOOTHING_WINDOW,
+    USE_CURSOR_MOVE_GESTURE,
+    USE_TWO_HAND_CURSOR_MOVE,
+    CURSOR_MOVE_MIN_ACTIVE_FRAMES,
+    CURSOR_MOVE_SMOOTHING_WINDOW,
+    OPEN_PALM_MIN_EXTENDED_FINGERS,
+    TWO_HAND_CURSOR_PINCH_THRESHOLD,
+    USE_OPEN_PALM_ZOOM_IN,
+    OPEN_PALM_ZOOM_IN_HOLD_FRAMES,
+    OPEN_PALM_ZOOM_IN_COOLDOWN_FRAMES,
+    USE_TWO_HAND_OPEN_PALM_ROTATE,
+    TWO_HAND_OPEN_PALM_MIN_ACTIVE_FRAMES,
+    TWO_HAND_OPEN_PALM_INVALID_TOLERANCE_FRAMES,
+    TWO_HAND_ROTATE_MOVEMENT_THRESHOLD,
+    TWO_HAND_ROTATE_SMOOTHING_WINDOW,
+    USE_ENTER_STREET_VIEW_GESTURE,
+    THREE_FINGER_STREET_VIEW_HOLD_FRAMES,
+    THREE_FINGER_STREET_VIEW_COOLDOWN_FRAMES,
+    USE_EXIT_STREET_VIEW_GESTURE,
+    EXIT_STREET_VIEW_HOLD_FRAMES,
+    EXIT_STREET_VIEW_COOLDOWN_FRAMES,
+    OK_SIGN_PINCH_THRESHOLD
 )
 
 class GestureDetector:
     def __init__(self):
-        # Open palm history
-        self.center_history = []
-        self.prev_smoothed_center = None
+        # Street View State
+        self.enter_street_view_frames = 0
+        self.enter_street_view_cooldown = 0
+        self.exit_street_view_frames = 0
+        self.exit_street_view_cooldown = 0
         
-        # Pointing history
-        self.point_history = []
-        self.prev_smoothed_point = None
-
+        # Open palm history (Zoom In)
+        self.open_palm_zoom_in_frames = 0
+        self.open_palm_zoom_in_cooldown = 0
+        
         # Pinch history
         self.pinch_history = []
         self.prev_smoothed_pinch = None
+        self.prev_pinch_dist = None
         
-        self.last_gesture = None
+        # Zoom Out State
+        self.fist_hold_counter = 0
+        self.zoom_out_cooldown_active = False
+        self.zoom_out_cooldown_counter = 0
+        
+        # Two Hand Rotate State
+        self.two_hand_rotate_active = False
+        self.two_hand_rotate_active_frames = 0
+        self.two_hand_rotate_invalid_frames = 0
+        self.two_hand_rotate_history = []
+        self.prev_smoothed_two_hand_rotate = None
+
+        # Cursor Move State
+        self.cursor_move_active_frames = 0
+        self.cursor_move_history = []
+        
         self.frame_count = 0
-        self.last_trigger_frame = 0
+
+    def get_pinch_distance(self, hand_landmarks):
+        thumb_tip = hand_landmarks.landmark[4]
+        index_tip = hand_landmarks.landmark[8]
+        return math.sqrt((thumb_tip.x - index_tip.x)**2 + (thumb_tip.y - index_tip.y)**2)
+
+    def is_pinch_pose(self, hand_landmarks):
+        return self.get_pinch_distance(hand_landmarks) < TWO_HAND_CURSOR_PINCH_THRESHOLD
+
+    def get_pinch_center(self, hand_landmarks):
+        return np.array([
+            (hand_landmarks.landmark[4].x + hand_landmarks.landmark[8].x) / 2,
+            (hand_landmarks.landmark[4].y + hand_landmarks.landmark[8].y) / 2
+        ])
 
     def get_palm_center(self, hand_landmarks):
-        palm_indices = [0, 5, 9, 13, 17]
+        # Media punctelor cheie din palmă: încheietură + bazele degetelor
+        landmarks_to_average = [0, 5, 9, 13, 17]
         points = []
-        for idx in palm_indices:
-            landmark = hand_landmarks.landmark[idx]
-            points.append([landmark.x, landmark.y])
-        center = np.mean(points, axis=0)
-        return center
+        for idx in landmarks_to_average:
+            lm = hand_landmarks.landmark[idx]
+            points.append([lm.x, lm.y])
+        return np.mean(points, axis=0)
 
-    def is_palm_open(self, hand_landmarks):
+    def is_open_palm(self, hand_landmarks):
         extended_fingers = 0
+        # Index, Middle, Ring, Pinky extended
         for tip, pip in [(8, 6), (12, 10), (16, 14), (20, 18)]:
             if hand_landmarks.landmark[tip].y < hand_landmarks.landmark[pip].y:
                 extended_fingers += 1
+        return extended_fingers >= OPEN_PALM_MIN_EXTENDED_FINGERS
+
+    def is_fist(self, hand_landmarks):
+        folded_fingers = 0
+        for tip, pip in [(8, 6), (12, 10), (16, 14), (20, 18)]:
+            if hand_landmarks.landmark[tip].y > hand_landmarks.landmark[pip].y:
+                folded_fingers += 1
         thumb_tip = hand_landmarks.landmark[4]
         index_mcp = hand_landmarks.landmark[5]
-        if abs(thumb_tip.x - index_mcp.x) > 0.05:
-            extended_fingers += 1
-        return extended_fingers >= 4
+        thumb_dist = math.sqrt((thumb_tip.x - index_mcp.x)**2 + (thumb_tip.y - index_mcp.y)**2)
+        if thumb_dist < 0.08:
+            folded_fingers += 1
+        return folded_fingers >= FIST_MIN_FOLDED_FINGERS
 
-    def is_index_pointing(self, hand_landmarks):
-        index_extended = hand_landmarks.landmark[8].y < hand_landmarks.landmark[6].y
-        middle_folded = hand_landmarks.landmark[12].y > hand_landmarks.landmark[10].y
-        ring_folded = hand_landmarks.landmark[16].y > hand_landmarks.landmark[14].y
-        pinky_folded = hand_landmarks.landmark[20].y > hand_landmarks.landmark[18].y
-        return index_extended and middle_folded and ring_folded and pinky_folded
-
-    def get_index_tip_position(self, hand_landmarks):
-        landmark = hand_landmarks.landmark[8]
-        return np.array([landmark.x, landmark.y])
-
-    def detect_pointing_pan(self, hand_landmarks):
-        self.frame_count += 1
-        if not hand_landmarks or not self.is_index_pointing(hand_landmarks):
-            self.point_history = []
-            self.prev_smoothed_point = None
-            return None, 0, 0
-
-        current_pos = self.get_index_tip_position(hand_landmarks)
-        self.point_history.append(current_pos)
-        if len(self.point_history) > POINT_SMOOTHING_WINDOW:
-            self.point_history.pop(0)
+    def is_ok_sign(self, hand_landmarks):
+        # Thumb tip (4) close to Index tip (8)
+        dist_thumb_index = self.get_pinch_distance(hand_landmarks)
+        if dist_thumb_index > OK_SIGN_PINCH_THRESHOLD:
+            return False
         
-        smoothed_point = np.mean(self.point_history, axis=0)
-        gesture = "POINT_IDLE"
-        dx, dy = 0, 0
+        # Middle, Ring, Pinky extended
+        for tip, pip in [(12, 10), (16, 14), (20, 18)]:
+            if hand_landmarks.landmark[tip].y > hand_landmarks.landmark[pip].y:
+                return False
+        return True
 
-        if self.prev_smoothed_point is not None:
-            dx = smoothed_point[0] - self.prev_smoothed_point[0]
-            dy = smoothed_point[1] - self.prev_smoothed_point[1]
-            
-            if abs(dx) > POINT_MOVEMENT_THRESHOLD or abs(dy) > POINT_MOVEMENT_THRESHOLD:
-                gesture = "POINT_DRAG"
-
-        self.prev_smoothed_point = smoothed_point
-        return gesture, dx, dy
-
-    def is_pinch_active(self, hand_landmarks):
+    def is_three_finger_street_view(self, hand_landmarks):
+        # Index extended
+        if hand_landmarks.landmark[8].y >= hand_landmarks.landmark[6].y:
+            return False
+        # Middle extended
+        if hand_landmarks.landmark[12].y >= hand_landmarks.landmark[10].y:
+            return False
+        # Ring folded
+        if hand_landmarks.landmark[16].y < hand_landmarks.landmark[14].y:
+            return False
+        # Pinky folded
+        if hand_landmarks.landmark[20].y < hand_landmarks.landmark[18].y:
+            return False
+        
+        # Thumb extended (lenient check: thumb tip separated from index MCP)
         thumb_tip = hand_landmarks.landmark[4]
-        index_tip = hand_landmarks.landmark[8]
-        distance = math.sqrt((thumb_tip.x - index_tip.x)**2 + (thumb_tip.y - index_tip.y)**2)
-        return distance < PINCH_DISTANCE_THRESHOLD
+        index_mcp = hand_landmarks.landmark[5]
+        thumb_dist = math.sqrt((thumb_tip.x - index_mcp.x)**2 + (thumb_tip.y - index_mcp.y)**2)
+        if thumb_dist < 0.06: # Lenient separation check
+            return False
+            
+        return True
 
-    def get_pinch_center(self, hand_landmarks):
+    def is_l_sign_exit(self, hand_landmarks):
+        # Index extended
+        if hand_landmarks.landmark[8].y >= hand_landmarks.landmark[6].y:
+            return False
+        # Middle folded
+        if hand_landmarks.landmark[12].y < hand_landmarks.landmark[10].y:
+            return False
+        # Ring folded
+        if hand_landmarks.landmark[16].y < hand_landmarks.landmark[14].y:
+            return False
+        # Pinky folded
+        if hand_landmarks.landmark[20].y < hand_landmarks.landmark[18].y:
+            return False
+        
+        # Thumb extended (lenient check: thumb tip separated from index MCP)
         thumb_tip = hand_landmarks.landmark[4]
-        index_tip = hand_landmarks.landmark[8]
-        return np.array([(thumb_tip.x + index_tip.x) / 2, (thumb_tip.y + index_tip.y) / 2])
+        index_mcp = hand_landmarks.landmark[5]
+        thumb_dist = math.sqrt((thumb_tip.x - index_mcp.x)**2 + (thumb_tip.y - index_mcp.y)**2)
+        if thumb_dist < 0.06: # Lenient separation check
+            return False
+            
+        return True
 
-    def detect_pinch_pan(self, hand_landmarks):
+    def detect_pinch_pan(self, multi_hand_landmarks):
         self.frame_count += 1
-        if not hand_landmarks or not self.is_pinch_active(hand_landmarks):
-            self.pinch_history = []
-            self.prev_smoothed_pinch = None
+        
+        # Cooldowns update
+        if self.zoom_out_cooldown_counter > 0: self.zoom_out_cooldown_counter -= 1
+        else: self.zoom_out_cooldown_active = False
+        
+        if self.open_palm_zoom_in_cooldown > 0: self.open_palm_zoom_in_cooldown -= 1
+        
+        if self.enter_street_view_cooldown > 0: self.enter_street_view_cooldown -= 1
+        
+        if self.exit_street_view_cooldown > 0: self.exit_street_view_cooldown -= 1
+
+        if not multi_hand_landmarks or len(multi_hand_landmarks) == 0:
+            self._reset_all_states()
             return None, 0, 0
 
-        current_pinch_center = self.get_pinch_center(hand_landmarks)
-        self.pinch_history.append(current_pinch_center)
-        if len(self.pinch_history) > PINCH_SMOOTHING_WINDOW:
-            self.pinch_history.pop(0)
+        # Prioritate 1: Active PAN (Pinch-drag)
+        hand0 = multi_hand_landmarks[0]
+        dist_thumb_index0 = self.get_pinch_distance(hand0)
+        is_pinching0 = dist_thumb_index0 < PINCH_DISTANCE_THRESHOLD
+        
+        if is_pinching0 or self.prev_smoothed_pinch is not None:
+            self._reset_two_hand_rotate_state()
+            self.open_palm_zoom_in_frames = 0
+            self.fist_hold_counter = 0
+            self.enter_street_view_frames = 0
+            self.exit_street_view_frames = 0
             
-        smoothed_pinch = np.mean(self.pinch_history, axis=0)
-        gesture = "PINCH_HOLD"
-        dx, dy = 0, 0
+            if is_pinching0:
+                current_pinch_center = self.get_pinch_center(hand0)
+                self.pinch_history.append(current_pinch_center)
+                if len(self.pinch_history) > PINCH_SMOOTHING_WINDOW:
+                    self.pinch_history.pop(0)
+                
+                smoothed_pinch = np.mean(self.pinch_history, axis=0)
+                gesture = "PINCH_HOLD"
+                dx, dy = 0, 0
 
-        if self.prev_smoothed_pinch is not None:
-            dx = smoothed_pinch[0] - self.prev_smoothed_pinch[0]
-            dy = smoothed_pinch[1] - self.prev_smoothed_pinch[1]
-            
-            if abs(dx) > PINCH_MOVEMENT_THRESHOLD or abs(dy) > PINCH_MOVEMENT_THRESHOLD:
-                gesture = "PINCH_DRAG"
+                if self.prev_smoothed_pinch is not None:
+                    dx = smoothed_pinch[0] - self.prev_smoothed_pinch[0]
+                    dy = smoothed_pinch[1] - self.prev_smoothed_pinch[1]
+                    if abs(dx) > PINCH_MOVEMENT_THRESHOLD or abs(dy) > PINCH_MOVEMENT_THRESHOLD:
+                        gesture = "PINCH_DRAG"
 
-        self.prev_smoothed_pinch = smoothed_pinch
-        return gesture, dx, dy
+                self.prev_smoothed_pinch = smoothed_pinch
+                return gesture, dx, dy
+            else:
+                self.pinch_history = []
+                self.prev_smoothed_pinch = None
+                # Continuăm la restul gesturilor după release
 
-    def detect_gesture(self, hand_landmarks):
-        self.frame_count += 1
-        if not hand_landmarks:
-            self.center_history = []
-            self.prev_smoothed_center = None
-            return None, 0, 0
+        # Prioritate 2: FIST / ZOOM_OUT (Prima mână)
+        if self.is_fist(hand0):
+            self._reset_two_hand_rotate_state()
+            self.open_palm_zoom_in_frames = 0
+            self.enter_street_view_frames = 0
+            self.exit_street_view_frames = 0
+            if not self.zoom_out_cooldown_active:
+                self.fist_hold_counter += 1
+                if self.fist_hold_counter >= ZOOM_OUT_HOLD_FRAMES:
+                    relative_frame = self.fist_hold_counter - ZOOM_OUT_HOLD_FRAMES
+                    if relative_frame % ZOOM_OUT_REPEAT_INTERVAL == 0:
+                        return "ZOOM_OUT", 0, 0
+            return "FIST_DETECTED", 0, 0
+        else:
+            if self.fist_hold_counter >= ZOOM_OUT_HOLD_FRAMES:
+                self.zoom_out_cooldown_counter = ZOOM_OUT_COOLDOWN_FRAMES
+                self.zoom_out_cooldown_active = True
+            self.fist_hold_counter = 0
 
-        palm_open = self.is_palm_open(hand_landmarks)
-        if not palm_open:
-            self.center_history = []
-            self.prev_smoothed_center = None
-            return None, 0, 0
+        # Prioritate 3: TWO_HAND_OPEN_PALM_ROTATE_TILT
+        two_hand_rotate_detected = False
+        if USE_TWO_HAND_OPEN_PALM_ROTATE and len(multi_hand_landmarks) >= 2:
+            h1, h2 = multi_hand_landmarks[0], multi_hand_landmarks[1]
+            if self.is_open_palm(h1) and self.is_open_palm(h2):
+                two_hand_rotate_detected = True
+                self.two_hand_rotate_active_frames += 1
+                self.two_hand_rotate_invalid_frames = 0
+                self.open_palm_zoom_in_frames = 0
+                self.enter_street_view_frames = 0
+                self.exit_street_view_frames = 0
+                
+                if self.two_hand_rotate_active_frames >= TWO_HAND_OPEN_PALM_MIN_ACTIVE_FRAMES:
+                    self.two_hand_rotate_active = True
+                    # Control point is the average of both palm centers
+                    p1 = self.get_palm_center(h1)
+                    p2 = self.get_palm_center(h2)
+                    avg_center = (p1 + p2) / 2
+                    
+                    self.two_hand_rotate_history.append(avg_center)
+                    if len(self.two_hand_rotate_history) > TWO_HAND_ROTATE_SMOOTHING_WINDOW:
+                        self.two_hand_rotate_history.pop(0)
+                        
+                    smoothed_point = np.mean(self.two_hand_rotate_history, axis=0)
+                    gesture = "ROTATE_TILT_HOLD"
+                    dx, dy = 0, 0
+                    
+                    if self.prev_smoothed_two_hand_rotate is not None:
+                        dx = smoothed_point[0] - self.prev_smoothed_two_hand_rotate[0]
+                        dy = smoothed_point[1] - self.prev_smoothed_two_hand_rotate[1]
+                        if abs(dx) > TWO_HAND_ROTATE_MOVEMENT_THRESHOLD or abs(dy) > TWO_HAND_ROTATE_MOVEMENT_THRESHOLD:
+                            gesture = "ROTATE_TILT_DRAG"
+                            
+                    self.prev_smoothed_two_hand_rotate = smoothed_point
+                    return gesture, dx, dy
+            else:
+                if self.two_hand_rotate_active:
+                    self.two_hand_rotate_invalid_frames += 1
+                    if self.two_hand_rotate_invalid_frames > TWO_HAND_OPEN_PALM_INVALID_TOLERANCE_FRAMES:
+                        self._reset_two_hand_rotate_state()
+                else:
+                    self._reset_two_hand_rotate_state()
+        else:
+            if self.two_hand_rotate_active:
+                self.two_hand_rotate_invalid_frames += 1
+                if self.two_hand_rotate_invalid_frames > TWO_HAND_OPEN_PALM_INVALID_TOLERANCE_FRAMES:
+                    self._reset_two_hand_rotate_state()
+            else:
+                self._reset_two_hand_rotate_state()
 
-        current_raw_center = self.get_palm_center(hand_landmarks)
-        self.center_history.append(current_raw_center)
-        if len(self.center_history) > SMOOTHING_WINDOW:
-            self.center_history.pop(0)
-            
-        smoothed_center = np.mean(self.center_history, axis=0)
-        gesture = "OPEN_PALM_IDLE"
-        dx, dy = 0, 0
+        # Prioritate 4: ENTER_STREET_VIEW (Three-finger hold)
+        if USE_ENTER_STREET_VIEW_GESTURE and self.is_three_finger_street_view(hand0):
+            if not self.two_hand_rotate_active and self.enter_street_view_cooldown == 0:
+                self.enter_street_view_frames += 1
+                self.open_palm_zoom_in_frames = 0
+                self.exit_street_view_frames = 0
+                if self.enter_street_view_frames >= THREE_FINGER_STREET_VIEW_HOLD_FRAMES:
+                    self.enter_street_view_cooldown = THREE_FINGER_STREET_VIEW_COOLDOWN_FRAMES
+                    self.enter_street_view_frames = 0
+                    return "ENTER_STREET_VIEW", 0, 0
+            return "THREE_FINGER_DETECTED", 0, 0
+        else:
+            self.enter_street_view_frames = 0
 
-        if self.prev_smoothed_center is not None:
-            dx = smoothed_center[0] - self.prev_smoothed_center[0]
-            dy = smoothed_center[1] - self.prev_smoothed_center[1]
-            
-            if abs(dx) > PALM_MOVEMENT_THRESHOLD or abs(dy) > PALM_MOVEMENT_THRESHOLD:
-                gesture = "PALM_DRAG"
+        # Prioritate 5: EXIT_STREET_VIEW (L-sign hold)
+        if USE_EXIT_STREET_VIEW_GESTURE and self.is_l_sign_exit(hand0):
+            if not self.two_hand_rotate_active and self.exit_street_view_cooldown == 0:
+                self.exit_street_view_frames += 1
+                self.open_palm_zoom_in_frames = 0
+                if self.exit_street_view_frames >= EXIT_STREET_VIEW_HOLD_FRAMES:
+                    self.exit_street_view_cooldown = EXIT_STREET_VIEW_COOLDOWN_FRAMES
+                    self.exit_street_view_frames = 0
+                    return "EXIT_STREET_VIEW", 0, 0
+            return "L_SIGN_DETECTED", 0, 0
+        else:
+            self.exit_street_view_frames = 0
 
-        self.prev_smoothed_center = smoothed_center
-        return gesture, dx, dy
+        # Prioritate 6: ONE_HAND_OPEN_PALM / ZOOM_IN
+        if USE_OPEN_PALM_ZOOM_IN and self.is_open_palm(hand0):
+            if not self.two_hand_rotate_active and self.open_palm_zoom_in_cooldown == 0:
+                self.open_palm_zoom_in_frames += 1
+                if self.open_palm_zoom_in_frames >= OPEN_PALM_ZOOM_IN_HOLD_FRAMES:
+                    self.open_palm_zoom_in_cooldown = OPEN_PALM_ZOOM_IN_COOLDOWN_FRAMES
+                    self.open_palm_zoom_in_frames = 0
+                    return "ZOOM_IN", 0, 0
+            return "OPEN_PALM_DETECTED", 0, 0
+        else:
+            self.open_palm_zoom_in_frames = 0
+
+        return None, 0, 0
+
+    def _reset_two_hand_rotate_state(self):
+        self.two_hand_rotate_active = False
+        self.two_hand_rotate_active_frames = 0
+        self.two_hand_rotate_invalid_frames = 0
+        self.two_hand_rotate_history = []
+        self.prev_smoothed_two_hand_rotate = None
+
+    def _reset_cursor_move_state(self):
+        self.cursor_move_active_frames = 0
+        self.cursor_move_history = []
+
+    def _reset_all_states(self):
+        self.pinch_history = []
+        self.prev_smoothed_pinch = None
+        self.prev_pinch_dist = None
+        self.fist_hold_counter = 0
+        self.open_palm_zoom_in_frames = 0
+        self.enter_street_view_frames = 0
+        self.exit_street_view_frames = 0
+        self._reset_two_hand_rotate_state()
+        self._reset_cursor_move_state()
+
+    def detect_gesture(self, hand_landmarks): return None, 0, 0
+    def is_index_pointing(self, hand_landmarks): return False
+    def is_two_finger_pose(self, hand_landmarks): return False
+    def is_cursor_move_pose(self, hand_landmarks): return False
+    def detect_pointing_pan(self, hand_landmarks): return None, 0, 0
