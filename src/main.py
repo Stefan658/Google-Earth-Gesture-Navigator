@@ -55,6 +55,14 @@ def main():
                 controller.enter_street_view()
             elif gesture == "EXIT_STREET_VIEW":
                 controller.exit_street_view()
+            elif gesture == "NORTH_RESET":
+                controller.north_reset()
+            elif gesture == "STREET_VIEW_GRAB_PEGMAN":
+                controller.start_street_view_drag()
+            elif gesture == "STREET_VIEW_DRAG_PEGMAN":
+                controller.drag_street_view_pegman(dx, dy)
+            elif gesture == "STREET_VIEW_DROP_PEGMAN":
+                controller.drop_street_view_pegman()
             else:
                 controller.handle_gesture(gesture, dx, dy)
 
@@ -85,6 +93,16 @@ def main():
                     display_gesture = "EXIT_STREET_VIEW"
                 elif gesture == "L_SIGN_DETECTED":
                     display_gesture = "L_SIGN_EXIT_STREET_VIEW (HOLD...)"
+                elif gesture == "NORTH_RESET":
+                    display_gesture = "NORTH_RESET"
+                elif gesture == "PINKY_ONLY_DETECTED":
+                    display_gesture = "PINKY_NORTH_RESET (HOLD...)"
+                elif gesture == "STREET_VIEW_GRAB_PEGMAN":
+                    display_gesture = "THREE_FINGER_GRAB_PEGMAN"
+                elif gesture == "STREET_VIEW_DRAG_PEGMAN":
+                    display_gesture = "DRAG_PEGMAN"
+                elif gesture == "STREET_VIEW_DROP_PEGMAN":
+                    display_gesture = "PEACE_SIGN_DROP"
                 
                 mirror_status = "ON" if MIRROR_CAMERA_VIEW else "OFF"
                 viewport_status = "DYNAMIC" if USE_DYNAMIC_VIEWPORT else "FIXED"

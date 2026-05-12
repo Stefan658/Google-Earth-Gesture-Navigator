@@ -42,7 +42,18 @@ from utils.config import (
     STREET_VIEW_DROP_RELATIVE_X,
     STREET_VIEW_DROP_RELATIVE_Y,
     BACK_BUTTON_RELATIVE_X,
-    BACK_BUTTON_RELATIVE_Y
+    BACK_BUTTON_RELATIVE_Y,
+    USE_INTERACTIVE_STREET_VIEW_DRAG,
+    STREET_VIEW_DRAG_SCREEN_MARGIN_X,
+    STREET_VIEW_DRAG_SCREEN_MARGIN_Y,
+    NORTH_RESET_RELATIVE_X,
+    NORTH_RESET_RELATIVE_Y,
+    RESET_TO_NORTH_RELATIVE_X,
+    RESET_TO_NORTH_RELATIVE_Y,
+    RESET_TO_NORTH_CLICK_DELAY,
+    NORTH_RESET_CLOSE_PANEL_RELATIVE_X,
+    NORTH_RESET_CLOSE_PANEL_RELATIVE_Y,
+    NORTH_RESET_CLOSE_PANEL_DELAY
 )
 
 class GoogleEarthController:
@@ -50,6 +61,7 @@ class GoogleEarthController:
         self.frame_counter = 0
         self.is_dragging = False
         self.is_rotating = False
+        self.is_street_view_dragging = False
         self.screen_width, self.screen_height = pyautogui.size()
         pyautogui.FAILSAFE = True
         pyautogui.PAUSE = 0.001
@@ -77,6 +89,111 @@ class GoogleEarthController:
         finally:
             # Emergency safety
             self.cleanup()
+
+    def north_reset(self):
+        """Action logic to click the North Reset / Compass button, then Reset to North, and finally close the panel."""
+        if not ENABLE_GOOGLE_EARTH_CONTROL:
+            return
+
+        print("Action: NORTH_RESET (Compass + Reset to North + Close Panel)")
+        # Cleanup any active states first
+        self.cleanup()
+
+        try:
+            sw, sh = pyautogui.size()
+            
+            # 1. Click compass button using existing coordinates
+            nx = int(sw * NORTH_RESET_RELATIVE_X)
+            ny = int(sh * NORTH_RESET_RELATIVE_Y)
+            pyautogui.moveTo(nx, ny, duration=0.2)
+            pyautogui.click()
+            
+            # 2. Wait for panel to open
+            time.sleep(RESET_TO_NORTH_CLICK_DELAY)
+            
+            # 3. Click "Reset to north" button inside the panel
+            rx = int(sw * RESET_TO_NORTH_RELATIVE_X)
+            ry = int(sh * RESET_TO_NORTH_RELATIVE_Y)
+            pyautogui.moveTo(rx, ry, duration=0.2)
+            pyautogui.click()
+
+            # 4. Wait for reset to finish and click close button
+            time.sleep(NORTH_RESET_CLOSE_PANEL_DELAY)
+            
+            # 5. Click close (X) button
+            cx = int(sw * NORTH_RESET_CLOSE_PANEL_RELATIVE_X)
+            cy = int(sh * NORTH_RESET_CLOSE_PANEL_RELATIVE_Y)
+            pyautogui.moveTo(cx, cy, duration=0.2)
+            pyautogui.click()
+            
+            print("Action: NORTH_RESET complete")
+        except Exception as e:
+            print(f"PyAutoGUI error during North Reset: {e}")
+        finally:
+            # Emergency safety
+            self.cleanup()
+
+    def start_street_view_drag(self):
+        """Action logic to grab Pegman."""
+        if not ENABLE_GOOGLE_EARTH_CONTROL:
+            return
+
+        print("Action: STREET_VIEW_GRAB_PEGMAN")
+        self.cleanup()
+
+        try:
+            sw, sh = pyautogui.size()
+            pegman_x = int(sw * PEGMAN_RELATIVE_X)
+            pegman_y = int(sh * PEGMAN_RELATIVE_Y)
+
+            pyautogui.moveTo(pegman_x, pegman_y, duration=0.2)
+            pyautogui.mouseDown(button="left")
+            time.sleep(STREET_VIEW_HOLD_BEFORE_DROP)
+            self.is_street_view_dragging = True
+        except Exception as e:
+            print(f"PyAutoGUI error during Street View grab: {e}")
+            self.cancel_street_view_drag()
+
+    def drag_street_view_pegman(self, x, y):
+        """Action logic to drag Pegman to hand coordinates."""
+        if not ENABLE_GOOGLE_EARTH_CONTROL or not self.is_street_view_dragging:
+            return
+
+        # Map normalized coordinates (0-1) to screen with margins
+        screen_x = STREET_VIEW_DRAG_SCREEN_MARGIN_X + x * (self.screen_width - 2 * STREET_VIEW_DRAG_SCREEN_MARGIN_X)
+        screen_y = STREET_VIEW_DRAG_SCREEN_MARGIN_Y + y * (self.screen_height - 2 * STREET_VIEW_DRAG_SCREEN_MARGIN_Y)
+
+        try:
+            pyautogui.moveTo(screen_x, screen_y, duration=0.01)
+        except Exception as e:
+            print(f"PyAutoGUI error during Street View drag: {e}")
+
+    def drop_street_view_pegman(self):
+        """Action logic to release Pegman."""
+        if not ENABLE_GOOGLE_EARTH_CONTROL:
+            return
+
+        if self.is_street_view_dragging:
+            print("Action: STREET_VIEW_DROP_PEGMAN")
+            try:
+                time.sleep(STREET_VIEW_HOLD_BEFORE_DROP)
+                pyautogui.mouseUp(button="left")
+                print("Action: STREET_VIEW_DROP complete")
+            except Exception as e:
+                print(f"PyAutoGUI error during Street View drop: {e}")
+            finally:
+                self.is_street_view_dragging = False
+
+    def cancel_street_view_drag(self):
+        """Emergency release of Pegman."""
+        if self.is_street_view_dragging:
+            print("Action: CANCEL_STREET_VIEW_DRAG")
+            try:
+                pyautogui.mouseUp(button="left")
+            except:
+                pass
+            finally:
+                self.is_street_view_dragging = False
 
     def get_safe_viewport_rect(self):
         """Calculates the safe navigation area based on viewport margins."""
@@ -319,7 +436,13 @@ class GoogleEarthController:
     def cleanup(self):
         """Eliberare forțată la ieșire."""
         try:
+            if self.is_street_view_dragging:
+                self.cancel_street_view_drag()
             pyautogui.mouseUp(button="left")
             pyautogui.keyUp("shift")
         except:
             pass
+        finally:
+            self.is_dragging = False
+            self.is_rotating = False
+            self.is_street_view_dragging = False

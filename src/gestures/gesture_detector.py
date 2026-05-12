@@ -36,6 +36,12 @@ from utils.config import (
     USE_EXIT_STREET_VIEW_GESTURE,
     EXIT_STREET_VIEW_HOLD_FRAMES,
     EXIT_STREET_VIEW_COOLDOWN_FRAMES,
+    USE_INTERACTIVE_STREET_VIEW_DRAG,
+    STREET_VIEW_PEGMAN_DRAG_SMOOTHING_WINDOW,
+    PEACE_SIGN_DROP_HOLD_FRAMES,
+    USE_NORTH_RESET_GESTURE,
+    NORTH_RESET_HOLD_FRAMES,
+    NORTH_RESET_COOLDOWN_FRAMES,
     OK_SIGN_PINCH_THRESHOLD
 )
 
@@ -46,6 +52,15 @@ class GestureDetector:
         self.enter_street_view_cooldown = 0
         self.exit_street_view_frames = 0
         self.exit_street_view_cooldown = 0
+        
+        # Interactive Street View Drag State
+        self.street_view_drag_mode = False
+        self.peace_sign_drop_frames = 0
+        self.street_view_drag_history = []
+
+        # North Reset State
+        self.north_reset_frames = 0
+        self.north_reset_cooldown = 0
         
         # Open palm history (Zoom In)
         self.open_palm_zoom_in_frames = 0
@@ -175,6 +190,47 @@ class GestureDetector:
             
         return True
 
+    def is_peace_sign_drop(self, hand_landmarks):
+        # Index extended
+        if hand_landmarks.landmark[8].y >= hand_landmarks.landmark[6].y:
+            return False
+        # Middle extended
+        if hand_landmarks.landmark[12].y >= hand_landmarks.landmark[10].y:
+            return False
+        # Ring folded
+        if hand_landmarks.landmark[16].y < hand_landmarks.landmark[14].y:
+            return False
+        # Pinky folded
+        if hand_landmarks.landmark[20].y < hand_landmarks.landmark[18].y:
+            return False
+        
+        # Thumb folded/closed (lenient: thumb tip close to index MCP)
+        thumb_tip = hand_landmarks.landmark[4]
+        index_mcp = hand_landmarks.landmark[5]
+        thumb_dist = math.sqrt((thumb_tip.x - index_mcp.x)**2 + (thumb_tip.y - index_mcp.y)**2)
+        if thumb_dist > 0.10: # Thumb is too far away to be considered folded/closed
+            return False
+            
+        return True
+
+    def is_pinky_only(self, hand_landmarks):
+        # Pinky extended
+        if hand_landmarks.landmark[20].y >= hand_landmarks.landmark[18].y:
+            return False
+        # Index folded
+        if hand_landmarks.landmark[8].y < hand_landmarks.landmark[6].y:
+            return False
+        # Middle folded
+        if hand_landmarks.landmark[12].y < hand_landmarks.landmark[10].y:
+            return False
+        # Ring folded
+        if hand_landmarks.landmark[16].y < hand_landmarks.landmark[14].y:
+            return False
+        
+        # Thumb is ignored for this gesture as per instructions
+            
+        return True
+
     def detect_pinch_pan(self, multi_hand_landmarks):
         self.frame_count += 1
         
@@ -187,13 +243,41 @@ class GestureDetector:
         if self.enter_street_view_cooldown > 0: self.enter_street_view_cooldown -= 1
         
         if self.exit_street_view_cooldown > 0: self.exit_street_view_cooldown -= 1
+        
+        if self.north_reset_cooldown > 0: self.north_reset_cooldown -= 1
 
         if not multi_hand_landmarks or len(multi_hand_landmarks) == 0:
             self._reset_all_states()
             return None, 0, 0
 
-        # Prioritate 1: Active PAN (Pinch-drag)
         hand0 = multi_hand_landmarks[0]
+
+        # Prioritate 0: Interactive Street View Drag Mode
+        if USE_INTERACTIVE_STREET_VIEW_DRAG and self.street_view_drag_mode:
+            # Check for Peace Sign Drop
+            if self.is_peace_sign_drop(hand0):
+                self.peace_sign_drop_frames += 1
+                if self.peace_sign_drop_frames >= PEACE_SIGN_DROP_HOLD_FRAMES:
+                    self.street_view_drag_mode = False
+                    self.peace_sign_drop_frames = 0
+                    self.street_view_drag_history = []
+                    return "STREET_VIEW_DROP_PEGMAN", 0, 0
+            else:
+                self.peace_sign_drop_frames = 0
+            
+            # Dragging: control point is midpoint between index and middle tips
+            p8 = hand0.landmark[8]
+            p12 = hand0.landmark[12]
+            control_point = np.array([(p8.x + p12.x) / 2, (p8.y + p12.y) / 2])
+            
+            self.street_view_drag_history.append(control_point)
+            if len(self.street_view_drag_history) > STREET_VIEW_PEGMAN_DRAG_SMOOTHING_WINDOW:
+                self.street_view_drag_history.pop(0)
+            
+            smoothed_point = np.mean(self.street_view_drag_history, axis=0)
+            return "STREET_VIEW_DRAG_PEGMAN", smoothed_point[0], smoothed_point[1]
+
+        # Prioritate 1: Active PAN (Pinch-drag)
         dist_thumb_index0 = self.get_pinch_distance(hand0)
         is_pinching0 = dist_thumb_index0 < PINCH_DISTANCE_THRESHOLD
         
@@ -203,6 +287,7 @@ class GestureDetector:
             self.fist_hold_counter = 0
             self.enter_street_view_frames = 0
             self.exit_street_view_frames = 0
+            self.north_reset_frames = 0
             
             if is_pinching0:
                 current_pinch_center = self.get_pinch_center(hand0)
@@ -233,6 +318,7 @@ class GestureDetector:
             self.open_palm_zoom_in_frames = 0
             self.enter_street_view_frames = 0
             self.exit_street_view_frames = 0
+            self.north_reset_frames = 0
             if not self.zoom_out_cooldown_active:
                 self.fist_hold_counter += 1
                 if self.fist_hold_counter >= ZOOM_OUT_HOLD_FRAMES:
@@ -257,6 +343,7 @@ class GestureDetector:
                 self.open_palm_zoom_in_frames = 0
                 self.enter_street_view_frames = 0
                 self.exit_street_view_frames = 0
+                self.north_reset_frames = 0
                 
                 if self.two_hand_rotate_active_frames >= TWO_HAND_OPEN_PALM_MIN_ACTIVE_FRAMES:
                     self.two_hand_rotate_active = True
@@ -302,10 +389,15 @@ class GestureDetector:
                 self.enter_street_view_frames += 1
                 self.open_palm_zoom_in_frames = 0
                 self.exit_street_view_frames = 0
+                self.north_reset_frames = 0
                 if self.enter_street_view_frames >= THREE_FINGER_STREET_VIEW_HOLD_FRAMES:
                     self.enter_street_view_cooldown = THREE_FINGER_STREET_VIEW_COOLDOWN_FRAMES
                     self.enter_street_view_frames = 0
-                    return "ENTER_STREET_VIEW", 0, 0
+                    if USE_INTERACTIVE_STREET_VIEW_DRAG:
+                        self.street_view_drag_mode = True
+                        return "STREET_VIEW_GRAB_PEGMAN", 0, 0
+                    else:
+                        return "ENTER_STREET_VIEW", 0, 0
             return "THREE_FINGER_DETECTED", 0, 0
         else:
             self.enter_street_view_frames = 0
@@ -315,6 +407,7 @@ class GestureDetector:
             if not self.two_hand_rotate_active and self.exit_street_view_cooldown == 0:
                 self.exit_street_view_frames += 1
                 self.open_palm_zoom_in_frames = 0
+                self.north_reset_frames = 0
                 if self.exit_street_view_frames >= EXIT_STREET_VIEW_HOLD_FRAMES:
                     self.exit_street_view_cooldown = EXIT_STREET_VIEW_COOLDOWN_FRAMES
                     self.exit_street_view_frames = 0
@@ -323,7 +416,20 @@ class GestureDetector:
         else:
             self.exit_street_view_frames = 0
 
-        # Prioritate 6: ONE_HAND_OPEN_PALM / ZOOM_IN
+        # Prioritate 6: NORTH_RESET (Pinky-only hold)
+        if USE_NORTH_RESET_GESTURE and self.is_pinky_only(hand0):
+            if not self.two_hand_rotate_active and self.north_reset_cooldown == 0:
+                self.north_reset_frames += 1
+                self.open_palm_zoom_in_frames = 0
+                if self.north_reset_frames >= NORTH_RESET_HOLD_FRAMES:
+                    self.north_reset_cooldown = NORTH_RESET_COOLDOWN_FRAMES
+                    self.north_reset_frames = 0
+                    return "NORTH_RESET", 0, 0
+            return "PINKY_ONLY_DETECTED", 0, 0
+        else:
+            self.north_reset_frames = 0
+
+        # Prioritate 7: ONE_HAND_OPEN_PALM / ZOOM_IN
         if USE_OPEN_PALM_ZOOM_IN and self.is_open_palm(hand0):
             if not self.two_hand_rotate_active and self.open_palm_zoom_in_cooldown == 0:
                 self.open_palm_zoom_in_frames += 1
@@ -356,6 +462,10 @@ class GestureDetector:
         self.open_palm_zoom_in_frames = 0
         self.enter_street_view_frames = 0
         self.exit_street_view_frames = 0
+        self.north_reset_frames = 0
+        self.street_view_drag_mode = False
+        self.peace_sign_drop_frames = 0
+        self.street_view_drag_history = []
         self._reset_two_hand_rotate_state()
         self._reset_cursor_move_state()
 
