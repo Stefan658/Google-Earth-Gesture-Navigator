@@ -9,14 +9,19 @@ from utils.config import (
     USE_POINTING_FOR_PAN, 
     USE_PINCH_FOR_PAN,
     MIRROR_CAMERA_VIEW,
-    USE_DYNAMIC_VIEWPORT
+    USE_DYNAMIC_VIEWPORT,
+    PEGMAN_DRAG_CALIBRATION_MODE,
+    RESIZE_FRAME_FOR_PROCESSING,
+    PROCESSING_FRAME_WIDTH,
+    PROCESSING_FRAME_HEIGHT,
+    SHOW_CAMERA_DEBUG_WINDOW
 )
 
 def main():
     camera = Camera(CAMERA_INDEX)
 
     if not camera.is_opened():
-        print("Eroare: camera nu poate fi accesată.")
+        print(f"Eroare: camera cu index {CAMERA_INDEX} nu poate fi accesată.")
         return
 
     tracker = HandTracker()
@@ -30,6 +35,10 @@ def main():
             if not success:
                 print("Eroare: nu se poate citi frame-ul.")
                 break
+
+            # Optimization: Resize frame early if requested
+            if RESIZE_FRAME_FOR_PROCESSING:
+                frame = cv2.resize(frame, (PROCESSING_FRAME_WIDTH, PROCESSING_FRAME_HEIGHT))
 
             # Frame flip based on config
             if MIRROR_CAMERA_VIEW:
@@ -63,6 +72,14 @@ def main():
                 controller.drag_street_view_pegman(dx, dy)
             elif gesture == "STREET_VIEW_DROP_PEGMAN":
                 controller.drop_street_view_pegman()
+            elif gesture == "STREET_VIEW_LOOK_LEFT":
+                controller.street_view_look_left()
+            elif gesture == "STREET_VIEW_LOOK_RIGHT":
+                controller.street_view_look_right()
+            elif gesture == "STREET_VIEW_MOVE_FORWARD":
+                controller.street_view_move_forward()
+            elif gesture == "STREET_VIEW_MOVE_BACKWARD":
+                controller.street_view_move_backward()
             else:
                 controller.handle_gesture(gesture, dx, dy)
 
@@ -103,14 +120,24 @@ def main():
                     display_gesture = "DRAG_PEGMAN"
                 elif gesture == "STREET_VIEW_DROP_PEGMAN":
                     display_gesture = "PEACE_SIGN_DROP"
+                elif gesture == "STREET_VIEW_LOOK_LEFT" or gesture == "SV_LOOK_LEFT_DETECTED":
+                    display_gesture = "SV_LOOK_LEFT"
+                elif gesture == "STREET_VIEW_LOOK_RIGHT" or gesture == "SV_LOOK_RIGHT_DETECTED":
+                    display_gesture = "SV_LOOK_RIGHT"
+                elif gesture == "STREET_VIEW_MOVE_FORWARD" or gesture == "SV_MOVE_FWD_DETECTED":
+                    display_gesture = "SV_MOVE_FORWARD"
+                elif gesture == "STREET_VIEW_MOVE_BACKWARD" or gesture == "SV_MOVE_BWD_DETECTED":
+                    display_gesture = "SV_MOVE_BACKWARD"
                 
                 mirror_status = "ON" if MIRROR_CAMERA_VIEW else "OFF"
                 viewport_status = "DYNAMIC" if USE_DYNAMIC_VIEWPORT else "FIXED"
-                text = f"Action: {display_gesture} | Mirror: {mirror_status} | Viewport: {viewport_status}"
-                cv2.putText(frame, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
+                calib_status = "ON" if PEGMAN_DRAG_CALIBRATION_MODE else "OFF"
+                text = f"Action: {display_gesture} | Mirror: {mirror_status} | Viewport: {viewport_status} | PegmanCalib: {calib_status}"
+                cv2.putText(frame, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
 
             # Display window
-            cv2.imshow("Google Earth Gestures - Hand Tracking", frame)
+            if SHOW_CAMERA_DEBUG_WINDOW:
+                cv2.imshow("Google Earth Gestures - Hand Tracking", frame)
 
             # Quit on q
             if cv2.waitKey(1) & 0xFF == ord("q"):

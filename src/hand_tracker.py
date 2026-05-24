@@ -1,13 +1,23 @@
 import cv2
 import mediapipe as mp
+from utils.config import (
+    MEDIAPIPE_MODEL_COMPLEXITY,
+    MEDIAPIPE_MAX_NUM_HANDS,
+    MEDIAPIPE_DETECTION_CONFIDENCE,
+    MEDIAPIPE_TRACKING_CONFIDENCE
+)
 
 class HandTracker:
-    def __init__(self, static_image_mode=False, max_num_hands=2, min_detection_confidence=0.7, min_tracking_confidence=0.7):
+    def __init__(self, static_image_mode=False, 
+                 max_num_hands=MEDIAPIPE_MAX_NUM_HANDS, 
+                 min_detection_confidence=MEDIAPIPE_DETECTION_CONFIDENCE, 
+                 min_tracking_confidence=MEDIAPIPE_TRACKING_CONFIDENCE):
         self.mp_hands = mp.solutions.hands
         self.mp_drawing = mp.solutions.drawing_utils
         self.hands = self.mp_hands.Hands(
             static_image_mode=static_image_mode,
             max_num_hands=max_num_hands,
+            model_complexity=MEDIAPIPE_MODEL_COMPLEXITY,
             min_detection_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence
         )

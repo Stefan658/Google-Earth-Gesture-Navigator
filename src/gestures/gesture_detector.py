@@ -24,6 +24,7 @@ from utils.config import (
     TWO_HAND_CURSOR_PINCH_THRESHOLD,
     USE_OPEN_PALM_ZOOM_IN,
     OPEN_PALM_ZOOM_IN_HOLD_FRAMES,
+    OPEN_PALM_ZOOM_IN_REPEAT_FRAMES,
     OPEN_PALM_ZOOM_IN_COOLDOWN_FRAMES,
     USE_TWO_HAND_OPEN_PALM_ROTATE,
     TWO_HAND_OPEN_PALM_MIN_ACTIVE_FRAMES,
@@ -42,7 +43,16 @@ from utils.config import (
     USE_NORTH_RESET_GESTURE,
     NORTH_RESET_HOLD_FRAMES,
     NORTH_RESET_COOLDOWN_FRAMES,
-    OK_SIGN_PINCH_THRESHOLD
+    OK_SIGN_PINCH_THRESHOLD,
+    USE_STREET_VIEW_NAVIGATION_GESTURES,
+    STREET_VIEW_LOOK_HOLD_FRAMES,
+    STREET_VIEW_LOOK_REPEAT_FRAMES,
+    STREET_VIEW_LOOK_COOLDOWN_FRAMES,
+    STREET_VIEW_MOVE_HOLD_FRAMES,
+    STREET_VIEW_MOVE_REPEAT_FRAMES,
+    STREET_VIEW_MOVE_COOLDOWN_FRAMES,
+    STREET_VIEW_LOOK_DIRECTION_MIN_DELTA,
+    STREET_VIEW_MOVE_HORIZONTAL_MIN_DELTA
 )
 
 class GestureDetector:
@@ -62,6 +72,15 @@ class GestureDetector:
         self.north_reset_frames = 0
         self.north_reset_cooldown = 0
         
+        # Street View Navigation State
+        self.sv_look_left_frames = 0
+        self.sv_look_right_frames = 0
+        self.sv_move_fwd_frames = 0
+        self.sv_move_bwd_frames = 0
+        
+        self.sv_look_cooldown = 0
+        self.sv_move_cooldown = 0
+
         # Open palm history (Zoom In)
         self.open_palm_zoom_in_frames = 0
         self.open_palm_zoom_in_cooldown = 0
@@ -231,6 +250,55 @@ class GestureDetector:
             
         return True
 
+    def detect_index_direction(self, hand_landmarks):
+        """Detectează privitul la stânga sau la dreapta (doar degetul INDEX extins lateral)."""
+        wrist = hand_landmarks.landmark[0]
+        def dist(p1, p2): return math.hypot(p1.x - p2.x, p1.y - p2.y)
+        
+        # Middle, Ring, Pinky folded
+        for tip_idx, pip_idx in [(12, 10), (16, 14), (20, 18)]:
+            if dist(hand_landmarks.landmark[tip_idx], wrist) > dist(hand_landmarks.landmark[pip_idx], wrist):
+                return None
+
+        # Index extended
+        if dist(hand_landmarks.landmark[8], wrist) < dist(hand_landmarks.landmark[6], wrist):
+            return None
+
+        delta_x = hand_landmarks.landmark[8].x - hand_landmarks.landmark[5].x
+
+        if delta_x < -STREET_VIEW_LOOK_DIRECTION_MIN_DELTA:
+            return "LEFT"
+        elif delta_x > STREET_VIEW_LOOK_DIRECTION_MIN_DELTA:
+            return "RIGHT"
+        return None
+
+    def detect_peace_sign_direction(self, hand_landmarks):
+        """Detectează mișcarea înainte (Peace sign RIGHT) sau înapoi (Peace sign LEFT)."""
+        wrist = hand_landmarks.landmark[0]
+        def dist(p1, p2): return math.hypot(p1.x - p2.x, p1.y - p2.y)
+
+        # Ring + Pinky folded
+        for tip_idx, pip_idx in [(16, 14), (20, 18)]:
+            if dist(hand_landmarks.landmark[tip_idx], wrist) > dist(hand_landmarks.landmark[pip_idx], wrist):
+                return None
+
+        # Index + Middle extended
+        for tip_idx, pip_idx in [(8, 6), (12, 10)]:
+            if dist(hand_landmarks.landmark[tip_idx], wrist) < dist(hand_landmarks.landmark[pip_idx], wrist):
+                return None
+
+        avg_tip_x = (hand_landmarks.landmark[8].x + hand_landmarks.landmark[12].x) / 2
+        avg_mcp_x = (hand_landmarks.landmark[5].x + hand_landmarks.landmark[9].x) / 2
+
+        delta_x = avg_tip_x - avg_mcp_x
+
+        if delta_x > STREET_VIEW_MOVE_HORIZONTAL_MIN_DELTA:
+            return "FORWARD"
+        elif delta_x < -STREET_VIEW_MOVE_HORIZONTAL_MIN_DELTA:
+            return "BACKWARD"
+            
+        return None
+
     def detect_pinch_pan(self, multi_hand_landmarks):
         self.frame_count += 1
         
@@ -245,6 +313,9 @@ class GestureDetector:
         if self.exit_street_view_cooldown > 0: self.exit_street_view_cooldown -= 1
         
         if self.north_reset_cooldown > 0: self.north_reset_cooldown -= 1
+        
+        if self.sv_look_cooldown > 0: self.sv_look_cooldown -= 1
+        if self.sv_move_cooldown > 0: self.sv_move_cooldown -= 1
 
         if not multi_hand_landmarks or len(multi_hand_landmarks) == 0:
             self._reset_all_states()
@@ -288,6 +359,10 @@ class GestureDetector:
             self.enter_street_view_frames = 0
             self.exit_street_view_frames = 0
             self.north_reset_frames = 0
+            self.sv_look_left_frames = 0
+            self.sv_look_right_frames = 0
+            self.sv_move_fwd_frames = 0
+            self.sv_move_bwd_frames = 0
             
             if is_pinching0:
                 current_pinch_center = self.get_pinch_center(hand0)
@@ -319,6 +394,10 @@ class GestureDetector:
             self.enter_street_view_frames = 0
             self.exit_street_view_frames = 0
             self.north_reset_frames = 0
+            self.sv_look_left_frames = 0
+            self.sv_look_right_frames = 0
+            self.sv_move_fwd_frames = 0
+            self.sv_move_bwd_frames = 0
             if not self.zoom_out_cooldown_active:
                 self.fist_hold_counter += 1
                 if self.fist_hold_counter >= ZOOM_OUT_HOLD_FRAMES:
@@ -344,6 +423,10 @@ class GestureDetector:
                 self.enter_street_view_frames = 0
                 self.exit_street_view_frames = 0
                 self.north_reset_frames = 0
+                self.sv_look_left_frames = 0
+                self.sv_look_right_frames = 0
+                self.sv_move_fwd_frames = 0
+                self.sv_move_bwd_frames = 0
                 
                 if self.two_hand_rotate_active_frames >= TWO_HAND_OPEN_PALM_MIN_ACTIVE_FRAMES:
                     self.two_hand_rotate_active = True
@@ -429,16 +512,72 @@ class GestureDetector:
         else:
             self.north_reset_frames = 0
 
+        # Prioritate 6.5: STREET VIEW NAVIGATION
+        if USE_STREET_VIEW_NAVIGATION_GESTURES and not self.two_hand_rotate_active:
+            # Check Look gestures
+            look_dir = self.detect_index_direction(hand0)
+            if look_dir == "LEFT":
+                self.sv_look_right_frames = 0
+                if self.sv_look_cooldown == 0:
+                    self.sv_look_left_frames += 1
+                    if self.sv_look_left_frames >= STREET_VIEW_LOOK_HOLD_FRAMES:
+                        rel_frame = self.sv_look_left_frames - STREET_VIEW_LOOK_HOLD_FRAMES
+                        if rel_frame % STREET_VIEW_LOOK_REPEAT_FRAMES == 0:
+                            return "STREET_VIEW_LOOK_LEFT", 0, 0
+                return "SV_LOOK_LEFT_DETECTED", 0, 0
+            elif look_dir == "RIGHT":
+                self.sv_look_left_frames = 0
+                if self.sv_look_cooldown == 0:
+                    self.sv_look_right_frames += 1
+                    if self.sv_look_right_frames >= STREET_VIEW_LOOK_HOLD_FRAMES:
+                        rel_frame = self.sv_look_right_frames - STREET_VIEW_LOOK_HOLD_FRAMES
+                        if rel_frame % STREET_VIEW_LOOK_REPEAT_FRAMES == 0:
+                            return "STREET_VIEW_LOOK_RIGHT", 0, 0
+                return "SV_LOOK_RIGHT_DETECTED", 0, 0
+            else:
+                if self.sv_look_left_frames >= STREET_VIEW_LOOK_HOLD_FRAMES or self.sv_look_right_frames >= STREET_VIEW_LOOK_HOLD_FRAMES:
+                    self.sv_look_cooldown = STREET_VIEW_LOOK_COOLDOWN_FRAMES
+                self.sv_look_left_frames = 0
+                self.sv_look_right_frames = 0
+
+            # Check Move gestures
+            move_dir = self.detect_peace_sign_direction(hand0)
+            if move_dir == "FORWARD":
+                self.sv_move_bwd_frames = 0
+                if self.sv_move_cooldown == 0:
+                    self.sv_move_fwd_frames += 1
+                    if self.sv_move_fwd_frames >= STREET_VIEW_MOVE_HOLD_FRAMES:
+                        rel_frame = self.sv_move_fwd_frames - STREET_VIEW_MOVE_HOLD_FRAMES
+                        if rel_frame % STREET_VIEW_MOVE_REPEAT_FRAMES == 0:
+                            return "STREET_VIEW_MOVE_FORWARD", 0, 0
+                return "SV_MOVE_FWD_DETECTED", 0, 0
+            elif move_dir == "BACKWARD":
+                self.sv_move_fwd_frames = 0
+                if self.sv_move_cooldown == 0:
+                    self.sv_move_bwd_frames += 1
+                    if self.sv_move_bwd_frames >= STREET_VIEW_MOVE_HOLD_FRAMES:
+                        rel_frame = self.sv_move_bwd_frames - STREET_VIEW_MOVE_HOLD_FRAMES
+                        if rel_frame % STREET_VIEW_MOVE_REPEAT_FRAMES == 0:
+                            return "STREET_VIEW_MOVE_BACKWARD", 0, 0
+                return "SV_MOVE_BWD_DETECTED", 0, 0
+            else:
+                if self.sv_move_fwd_frames >= STREET_VIEW_MOVE_HOLD_FRAMES or self.sv_move_bwd_frames >= STREET_VIEW_MOVE_HOLD_FRAMES:
+                    self.sv_move_cooldown = STREET_VIEW_MOVE_COOLDOWN_FRAMES
+                self.sv_move_fwd_frames = 0
+                self.sv_move_bwd_frames = 0
+
         # Prioritate 7: ONE_HAND_OPEN_PALM / ZOOM_IN
         if USE_OPEN_PALM_ZOOM_IN and self.is_open_palm(hand0):
             if not self.two_hand_rotate_active and self.open_palm_zoom_in_cooldown == 0:
                 self.open_palm_zoom_in_frames += 1
                 if self.open_palm_zoom_in_frames >= OPEN_PALM_ZOOM_IN_HOLD_FRAMES:
-                    self.open_palm_zoom_in_cooldown = OPEN_PALM_ZOOM_IN_COOLDOWN_FRAMES
-                    self.open_palm_zoom_in_frames = 0
-                    return "ZOOM_IN", 0, 0
+                    relative_frame = self.open_palm_zoom_in_frames - OPEN_PALM_ZOOM_IN_HOLD_FRAMES
+                    if relative_frame % OPEN_PALM_ZOOM_IN_REPEAT_FRAMES == 0:
+                        return "ZOOM_IN", 0, 0
             return "OPEN_PALM_DETECTED", 0, 0
         else:
+            if self.open_palm_zoom_in_frames >= OPEN_PALM_ZOOM_IN_HOLD_FRAMES:
+                self.open_palm_zoom_in_cooldown = OPEN_PALM_ZOOM_IN_COOLDOWN_FRAMES
             self.open_palm_zoom_in_frames = 0
 
         return None, 0, 0
@@ -466,6 +605,10 @@ class GestureDetector:
         self.street_view_drag_mode = False
         self.peace_sign_drop_frames = 0
         self.street_view_drag_history = []
+        self.sv_look_left_frames = 0
+        self.sv_look_right_frames = 0
+        self.sv_move_fwd_frames = 0
+        self.sv_move_bwd_frames = 0
         self._reset_two_hand_rotate_state()
         self._reset_cursor_move_state()
 
